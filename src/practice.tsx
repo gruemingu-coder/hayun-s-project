@@ -14,7 +14,6 @@ export function Practice({ song, sim, onBack }: Props) {
   const voice = useRef<VoicePoint[]>([]);
   const session = useRef<{ stop: () => void } | null>(null);
   const [tempo, setTempo] = useState(1);
-  const [melody, setMelody] = useState(false);
   const [live, setLive] = useState(false);
   const [arming, setArming] = useState(false);
   const [done, setDone] = useState(false);
@@ -34,7 +33,6 @@ export function Practice({ song, sim, onBack }: Props) {
     session.current = await startSession({
       song,
       tempo,
-      melody,
       sim,
       clock: clock.current,
       voice: voice.current,
@@ -87,8 +85,8 @@ export function Practice({ song, sim, onBack }: Props) {
               <br />
             </>
           )}
-          <strong>이어폰을 써 주세요.</strong>
-          스피커로 들으면 반주가 마이크로 새어 음정이 흔들립니다. 목소리는 이 기기를 벗어나지 않습니다.
+          <strong>스피커로 틀고 부르셔도 됩니다.</strong>
+          나오는 노래는 빼고 목소리 음정만 그립니다. 목소리는 이 기기를 벗어나지 않습니다.
         </p>
         <div className="tempo">
           <span>느리게</span>
@@ -105,14 +103,6 @@ export function Practice({ song, sim, onBack }: Props) {
           <span>빠르게</span>
         </div>
         <div className="dock-actions">
-          <button
-            className={melody ? "toggle on" : "toggle"}
-            aria-pressed={melody}
-            disabled={live || arming}
-            onClick={() => setMelody((value) => !value)}
-          >
-            멜로디 듣기
-          </button>
           {live ? (
             <button className="primary" onClick={stop}>
               멈추기

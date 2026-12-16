@@ -29,7 +29,7 @@ export function Library({ builtin, mine, onOpen, onDelete, onImage, onMidi }: Pr
         <p className="eyebrow">노래 연습</p>
         <h1>음정</h1>
         <p className="lede">
-          원곡은 금빛, 목소리는 청록. 같은 축에서 맞으면 두 줄이 겹쳐 빛납니다.
+          스피커로 노래를 틀고, 그 위에 목소리를 겹칩니다. 맞으면 두 줄이 빛납니다.
         </p>
       </header>
 

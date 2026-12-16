@@ -175,10 +175,81 @@ export async function detectImage(
   ctx.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
   const image = ctx.getImageData(0, 0, width, height);
+  const straight = detectFromPixels(image.data, width, height);
+  const best =
+    straight.confidence === "ok" && straight.notes.length >= 4
+      ? straight
+      : bestOfAngles(image.data, width, height, straight);
   return {
-    ...detectFromPixels(image.data, width, height),
+    ...best,
     previewUrl: URL.createObjectURL(file),
   };
+}
+
+function bestOfAngles(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  straight: OmrResult,
+): OmrResult {
+  let best = straight;
+  for (const degrees of [-6, -3, 3, 6]) {
+    const turned = rotatePixels(pixels, width, height, degrees);
+    const found = detectFromPixels(turned.data, turned.width, turned.height);
+    if (scoreSheet(found) > scoreSheet(best)) best = found;
+  }
+  return best;
+}
+
+function scoreSheet(result: OmrResult): number {
+  return result.notes.length * (result.confidence === "ok" ? 3 : 1);
+}
+
+function rotatePixels(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  degrees: number,
+): { data: Uint8ClampedArray; width: number; height: number } {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = width / 2;
+  const cy = height / 2;
+  const corners = [
+    [0, 0],
+    [width, 0],
+    [0, height],
+    [width, height],
+  ].map(([x, y]) => {
+    const dx = x - cx;
+    const dy = y - cy;
+    return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
+  });
+  const minX = Math.min(...corners.map((point) => point[0]));
+  const maxX = Math.max(...corners.map((point) => point[0]));
+  const minY = Math.min(...corners.map((point) => point[1]));
+  const maxY = Math.max(...corners.map((point) => point[1]));
+  const outW = Math.max(1, Math.ceil(maxX - minX));
+  const outH = Math.max(1, Math.ceil(maxY - minY));
+  const data = new Uint8ClampedArray(outW * outH * 4);
+  data.fill(255);
+  for (let y = 0; y < outH; y += 1) {
+    for (let x = 0; x < outW; x += 1) {
+      const sx0 = x + minX - cx;
+      const sy0 = y + minY - cy;
+      const sx = Math.round(cx + sx0 * cos + sy0 * sin);
+      const sy = Math.round(cy - sx0 * sin + sy0 * cos);
+      if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
+      const from = (sy * width + sx) * 4;
+      const to = (y * outW + x) * 4;
+      data[to] = pixels[from];
+      data[to + 1] = pixels[from + 1];
+      data[to + 2] = pixels[from + 2];
+      data[to + 3] = 255;
+    }
+  }
+  return { data, width: outW, height: outH };
 }
 
 function ellipseScore(

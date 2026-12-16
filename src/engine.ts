@@ -1,6 +1,8 @@
-import { detectPitch, hzToMidi, midiToHz } from "./pitch";
-import { chordTones, harmonize, noteAt, songEnd, type Song } from "./melody";
+import { detectPitch, hzToMidi } from "./pitch";
+import { noteAt, songEnd, type Song } from "./melody";
 import { simulatedMidi } from "./sim";
+import { renderSinging } from "./singing";
+import { cancelEcho, estimateEcho } from "./echo";
 
 export type VoicePoint = { beat: number; midi: number };
 
@@ -16,7 +18,6 @@ export type Session = {
 type StartOpts = {
   song: Song;
   tempo: number;
-  melody: boolean;
   sim: boolean;
   clock: Clock;
   voice: VoicePoint[];
@@ -37,71 +38,59 @@ export async function startSession(opts: StartOpts): Promise<Session> {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
         },
         video: false,
       });
     } catch {
-      opts.onMicError("마이크를 열 수 없습니다. 원곡 선과 반주만 나갑니다.");
+      opts.onMicError("마이크를 열 수 없습니다. 노래만 나갑니다.");
     }
   }
 
-  const master = ctx.createGain();
-  master.gain.value = 0.9;
+  const speaker = ctx.createGain();
+  speaker.gain.value = 0.95;
   const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -16;
+  comp.threshold.value = -14;
   comp.knee.value = 8;
-  comp.ratio.value = 2.2;
-  comp.attack.value = 0.008;
-  comp.release.value = 0.18;
-  master.connect(comp);
+  comp.ratio.value = 2;
+  comp.attack.value = 0.01;
+  comp.release.value = 0.2;
+  speaker.connect(comp);
   comp.connect(ctx.destination);
 
   const bps = (opts.song.bpm * opts.tempo) / 60;
   const countBeats = opts.song.beatsPerBar;
-  const startAt = ctx.currentTime + countBeats / bps + 0.08;
   const endBeat = songEnd(opts.song.notes);
+  const sung = renderSinging(opts.song.notes, opts.song.bpm * opts.tempo, ctx.sampleRate);
+  const startAt = ctx.currentTime + countBeats / bps + 0.08;
+  const songBuffer = ctx.createBuffer(1, sung.length, ctx.sampleRate);
+  songBuffer.getChannelData(0).set(sung);
+  const player = ctx.createBufferSource();
+  player.buffer = songBuffer;
+  player.connect(speaker);
 
   for (let i = 0; i < countBeats; i++) {
-    click(ctx, master, startAt - ((countBeats - i) / bps), i === 0);
-  }
-
-  for (const chord of harmonize(opts.song)) {
-    const time = startAt + chord.startBeat / bps;
-    const dur = Math.max(0.18, (chord.durationBeats / bps) * 0.96);
-    playChord(ctx, master, time, dur, chord.root, chord.quality);
-  }
-
-  if (opts.melody) {
-    for (const note of opts.song.notes) {
-      playTone(
-        ctx,
-        master,
-        startAt + note.startBeat / bps,
-        Math.max(0.09, (note.durationBeats / bps) * 0.92),
-        midiToHz(note.midi),
-        0.045,
-        "sine",
-      );
-    }
+    click(ctx, speaker, startAt - (countBeats - i) / bps, i === 0);
   }
 
   let detach = () => {};
   const smoother = new Smoother();
   if (stream) {
     try {
-      detach = await listen(ctx, stream, (hz, time) => {
+      detach = await listen(ctx, stream, speaker, (hz, time) => {
         const beat = (time - startAt) * bps;
         if (beat < 0) return;
         const midi = smoother.push(hz);
         if (midi != null) pushVoice(opts.voice, beat, midi);
       });
     } catch {
-      opts.onMicError("마이크를 열 수 없습니다. 원곡 선과 반주만 나갑니다.");
+      opts.onMicError("마이크를 열 수 없습니다. 노래만 나갑니다.");
     }
   }
+
+  player.start(startAt);
 
   let raf = 0;
   let stopped = false;
@@ -137,32 +126,6 @@ export async function startSession(opts: StartOpts): Promise<Session> {
   return { stop };
 }
 
-export async function previewMelody(song: Pick<Song, "notes" | "bpm">): Promise<() => void> {
-  const ctx = new AudioContext();
-  if (ctx.state === "suspended") await ctx.resume();
-  const master = ctx.createGain();
-  master.gain.value = 0.2;
-  master.connect(ctx.destination);
-  const bps = song.bpm / 60;
-  const startAt = ctx.currentTime + 0.05;
-  for (const note of song.notes) {
-    playTone(
-      ctx,
-      master,
-      startAt + note.startBeat / bps,
-      Math.max(0.08, (note.durationBeats / bps) * 0.9),
-      midiToHz(note.midi),
-      0.2,
-      "triangle",
-    );
-  }
-  const end = songEnd(song.notes) / bps + 0.4;
-  const timer = window.setTimeout(() => void ctx.close(), end * 1000);
-  return () => {
-    window.clearTimeout(timer);
-    void ctx.close();
-  };
-}
 
 class Smoother {
   last: number | null = null;
@@ -189,73 +152,100 @@ function pushVoice(voice: VoicePoint[], beat: number, midi: number) {
 async function listen(
   ctx: AudioContext,
   stream: MediaStream,
+  reference: AudioNode,
   onHz: (hz: number, time: number) => void,
 ): Promise<() => void> {
   const source = ctx.createMediaStreamSource(stream);
-  try {
-    const code = workletSource(detectPitch);
-    const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
-    await ctx.audioWorklet.addModule(url);
-    URL.revokeObjectURL(url);
-    const node = new AudioWorkletNode(ctx, "pitch-processor");
-    node.port.onmessage = (event: MessageEvent<{ hz: number; time: number }>) => {
-      onHz(event.data.hz, event.data.time);
-    };
-    source.connect(node);
-    return () => {
-      node.port.onmessage = null;
-      node.disconnect();
-      source.disconnect();
-    };
-  } catch {
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    source.connect(analyser);
-    const frame = new Float32Array(analyser.fftSize);
-    const timer = window.setInterval(() => {
-      analyser.getFloatTimeDomainData(frame);
-      onHz(detectPitch(frame, ctx.sampleRate), ctx.currentTime - frame.length / ctx.sampleRate);
-    }, 40);
-    return () => {
-      window.clearInterval(timer);
-      analyser.disconnect();
-      source.disconnect();
-    };
-  }
+  const code = workletSource(detectPitch, estimateEcho, cancelEcho);
+  const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const node = new AudioWorkletNode(ctx, "pitch-processor", {
+    numberOfInputs: 2,
+    numberOfOutputs: 1,
+    outputChannelCount: [1],
+  });
+  node.port.onmessage = (event: MessageEvent<{ hz: number; time: number }>) => {
+    onHz(event.data.hz, event.data.time);
+  };
+  source.connect(node, 0, 0);
+  reference.connect(node, 0, 1);
+  return () => {
+    node.port.onmessage = null;
+    node.disconnect();
+    source.disconnect();
+    reference.disconnect(node);
+  };
 }
 
-function workletSource(fn: typeof detectPitch): string {
-  return `${fn.toString()}
+function workletSource(
+  detect: typeof detectPitch,
+  estimate: typeof estimateEcho,
+  cancel: typeof cancelEcho,
+): string {
+  return `${detect.toString()}
+${estimate.toString()}
+${cancel.toString()}
 class PitchProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.size = 2048;
-    this.buf = new Float32Array(this.size);
-    this.write = 0;
-    this.filled = 0;
+    this.maxLag = Math.floor(sampleRate * 0.16);
+    this.mic = new Float32Array(this.size);
+    this.ref = new Float32Array(this.size + this.maxLag);
+    this.micWrite = 0;
+    this.refWrite = 0;
+    this.micFilled = 0;
+    this.refFilled = 0;
     this.hop = 1024;
     this.since = 0;
+    this.lag = 0;
+    this.gain = 0;
+    this.coherence = 0;
+    this.searches = 0;
   }
   process(inputs) {
-    const ch = inputs[0] && inputs[0][0];
-    if (!ch) return true;
-    for (let i = 0; i < ch.length; i++) {
-      this.buf[this.write] = ch[i];
-      this.write = (this.write + 1) % this.size;
-      if (this.filled < this.size) this.filled++;
+    const micIn = inputs[0] && inputs[0][0];
+    const refIn = inputs[1] && inputs[1][0];
+    const n = micIn ? micIn.length : 0;
+    if (!n) return true;
+    for (let i = 0; i < n; i++) {
+      this.mic[this.micWrite] = micIn[i];
+      this.micWrite = (this.micWrite + 1) % this.mic.length;
+      if (this.micFilled < this.mic.length) this.micFilled++;
+      this.ref[this.refWrite] = refIn ? refIn[i] : 0;
+      this.refWrite = (this.refWrite + 1) % this.ref.length;
+      if (this.refFilled < this.ref.length) this.refFilled++;
       this.since++;
-      if (this.since >= this.hop && this.filled === this.size) {
-        this.since = 0;
-        const frame = new Float32Array(this.size);
-        for (let j = 0; j < this.size; j++) {
-          frame[j] = this.buf[(this.write + j) % this.size];
-        }
-        const hz = ${fn.name}(frame, sampleRate);
-        this.port.postMessage({ hz: hz, time: currentTime - this.size / sampleRate });
+      if (this.since < this.hop || this.micFilled < this.mic.length || this.refFilled < this.ref.length) continue;
+      this.since = 0;
+      const mic = chronological(this.mic, this.micWrite);
+      const ref = chronological(this.ref, this.refWrite);
+      this.searches++;
+      if (this.searches % 3 === 1) {
+        const found = ${estimate.name}(mic, ref, this.maxLag);
+        this.lag = found.lag;
+        this.gain = found.gain;
+        this.coherence = found.coherence;
       }
+      const cleaned = ${cancel.name}(mic, ref, this.lag, this.gain);
+      let micEnergy = 0;
+      let leftEnergy = 0;
+      for (let k = 0; k < mic.length; k++) {
+        micEnergy += mic[k] * mic[k];
+        leftEnergy += cleaned[k] * cleaned[k];
+      }
+      let hz = ${detect.name}(cleaned, sampleRate);
+      if (this.coherence > 0.62 && leftEnergy < micEnergy * 0.22) hz = 0;
+      this.port.postMessage({ hz: hz, time: currentTime - this.size / sampleRate });
     }
     return true;
   }
+}
+function chronological(ring, write) {
+  const out = new Float32Array(ring.length);
+  for (let j = 0; j < ring.length; j++) out[j] = ring[(write + j) % ring.length];
+  return out;
 }
 registerProcessor("pitch-processor", PitchProcessor);
 `;
@@ -275,58 +265,3 @@ function click(ctx: AudioContext, dest: AudioNode, time: number, downbeat: boole
   osc.stop(time + 0.06);
 }
 
-function playChord(
-  ctx: AudioContext,
-  dest: AudioNode,
-  time: number,
-  dur: number,
-  root: number,
-  quality: "maj" | "min",
-) {
-  const bass = nearest(root, 43);
-  playTone(ctx, dest, time, Math.min(dur, 0.55), midiToHz(bass), 0.07, "triangle");
-  const tones = chordTones(root, quality);
-  for (const pc of tones) {
-    playTone(ctx, dest, time, dur, midiToHz(nearest(pc, 60)), 0.028, "sine");
-  }
-}
-
-function playTone(
-  ctx: AudioContext,
-  dest: AudioNode,
-  time: number,
-  dur: number,
-  freq: number,
-  peak: number,
-  type: OscillatorType,
-) {
-  const osc = ctx.createOscillator();
-  const osc2 = ctx.createOscillator();
-  const filter = ctx.createBiquadFilter();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc2.type = "sine";
-  osc.frequency.setValueAtTime(freq, time);
-  osc2.frequency.setValueAtTime(freq * 2.003, time);
-  filter.type = "lowpass";
-  filter.frequency.setValueAtTime(type === "sine" ? 2200 : 1400, time);
-  filter.frequency.exponentialRampToValueAtTime(700, time + dur);
-  gain.gain.setValueAtTime(0.0001, time);
-  gain.gain.exponentialRampToValueAtTime(peak, time + 0.03);
-  gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-  osc.connect(filter);
-  osc2.connect(filter);
-  filter.connect(gain);
-  gain.connect(dest);
-  osc.start(time);
-  osc2.start(time);
-  osc.stop(time + dur + 0.02);
-  osc2.stop(time + dur + 0.02);
-}
-
-function nearest(pc: number, around: number): number {
-  let midi = around - (around % 12) + pc;
-  if (midi < around - 6) midi += 12;
-  if (midi > around + 6) midi -= 12;
-  return midi;
-}

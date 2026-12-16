@@ -160,3 +160,16 @@ export function chordTones(root: number, quality: "maj" | "min"): number[] {
   const third = quality === "maj" ? 4 : 3;
   return [root, (root + third) % 12, (root + 7) % 12];
 }
+
+export function guessKey(notes: Note[]): { tonic: number; mode: Mode } {
+  if (!notes.length) return { tonic: 0, mode: "major" };
+  const tonic = ((notes[notes.length - 1].midi % 12) + 12) % 12;
+  let minor = 0;
+  let major = 0;
+  for (const note of notes) {
+    const degree = (note.midi - tonic + 120) % 12;
+    if (degree === 3) minor++;
+    if (degree === 4) major++;
+  }
+  return { tonic, mode: minor > major ? "minor" : "major" };
+}

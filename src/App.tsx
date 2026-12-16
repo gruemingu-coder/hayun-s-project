@@ -1,23 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { Library } from "./library";
+import { Library, storedToSong } from "./library";
 import { Practice } from "./practice";
-import { Editor, type Draft } from "./editor";
 import { BUILTIN_SONGS } from "./songs";
 import { deleteUserSong, listUserSongs, saveUserSong, type StoredSong } from "./db";
 import { detectImage } from "./omr";
 import { parseMidi } from "./midi";
-import type { Song } from "./melody";
+import { guessKey, type Song } from "./melody";
 
-type View =
-  | { name: "library" }
-  | { name: "practice"; song: Song }
-  | { name: "editor"; draft: Draft };
+type View = { name: "library" } | { name: "practice"; song: Song };
 
 export function App() {
   const sim = new URLSearchParams(window.location.search).has("sim");
   const [view, setView] = useState<View>({ name: "library" });
   const [mine, setMine] = useState<StoredSong[]>([]);
   const [banner, setBanner] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -31,66 +28,70 @@ export function App() {
     void refresh();
   }, [refresh]);
 
-  async function openImage(file: File) {
+  async function keep(song: StoredSong) {
+    await saveUserSong(song);
+    await refresh();
     setBanner(null);
+    setView({ name: "practice", song: storedToSong(song) });
+  }
+
+  async function openImage(file: File) {
+    if (busy) return;
+    setBusy(true);
+    setBanner("이 기기에서 악보를 분석하고 있습니다…");
     try {
       const found = await detectImage(file);
-      setView({
-        name: "editor",
-        draft: {
-          title: file.name.replace(/\.[^.]+$/, "") || "새 곡",
-          bpm: 96,
-          beatsPerBar: 4,
-          notes: found.notes.length
-            ? found.notes
-            : [{ midi: 64, startBeat: 0, durationBeats: 1 }],
-          photoUrl: found.previewUrl,
-          warning: found.confidence === "weak" ? found.message : found.message,
-        },
+      URL.revokeObjectURL(found.previewUrl);
+      if (!found.notes.length) {
+        setBanner("악보에서 음표를 찾지 못했습니다. 높은음자리 한 줄이 잘 보이게 다시 올려 주세요.");
+        return;
+      }
+      const key = guessKey(found.notes);
+      const title = file.name.replace(/\.[^.]+$/, "").trim() || "올린 악보";
+      await keep({
+        id: crypto.randomUUID(),
+        title,
+        bpm: 96,
+        beatsPerBar: 4,
+        tonic: key.tonic,
+        mode: key.mode,
+        notes: found.notes,
+        createdAt: Date.now(),
       });
     } catch {
       setBanner("사진을 열지 못했습니다.");
+    } finally {
+      setBusy(false);
     }
   }
 
   async function openMidi(file: File) {
+    if (busy) return;
+    setBusy(true);
     setBanner(null);
     try {
       const parsed = parseMidi(new Uint8Array(await file.arrayBuffer()));
-      setView({
-        name: "editor",
-        draft: {
-          title: file.name.replace(/\.[^.]+$/, "") || "새 곡",
-          bpm: parsed.bpm,
-          beatsPerBar: 4,
-          notes: parsed.notes,
-          warning: "멜로디 트랙을 골랐습니다. 음정과 길이를 확인한 뒤 저장하세요.",
-        },
+      const key = guessKey(parsed.notes);
+      const title = file.name.replace(/\.[^.]+$/, "").trim() || "올린 멜로디";
+      await keep({
+        id: crypto.randomUUID(),
+        title,
+        bpm: parsed.bpm,
+        beatsPerBar: 4,
+        tonic: key.tonic,
+        mode: key.mode,
+        notes: parsed.notes,
+        createdAt: Date.now(),
       });
     } catch (error) {
       setBanner(error instanceof Error ? error.message : "MIDI를 읽지 못했습니다.");
+    } finally {
+      setBusy(false);
     }
   }
 
   if (view.name === "practice") {
     return <Practice song={view.song} sim={sim} onBack={() => setView({ name: "library" })} />;
-  }
-
-  if (view.name === "editor") {
-    return (
-      <Editor
-        draft={view.draft}
-        onBack={() => {
-          if (view.draft.photoUrl) URL.revokeObjectURL(view.draft.photoUrl);
-          setView({ name: "library" });
-        }}
-        onSave={(song) => {
-          void saveUserSong(song).then(refresh);
-          if (view.draft.photoUrl) URL.revokeObjectURL(view.draft.photoUrl);
-          setView({ name: "library" });
-        }}
-      />
-    );
   }
 
   return (
