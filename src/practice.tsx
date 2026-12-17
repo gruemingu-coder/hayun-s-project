@@ -30,20 +30,25 @@ export function Practice({ song, sim, onBack }: Props) {
     setDone(false);
     setMicNote(null);
     setArming(true);
-    session.current = await startSession({
-      song,
-      tempo,
-      sim,
-      clock: clock.current,
-      voice: voice.current,
-      onMicError: (message) => setMicNote(message),
-      onDone: () => {
-        setLive(false);
-        setDone(true);
-      },
-    });
-    setArming(false);
-    setLive(true);
+    try {
+      session.current = await startSession({
+        song,
+        tempo,
+        sim,
+        clock: clock.current,
+        voice: voice.current,
+        onMicError: (message) => setMicNote(message),
+        onDone: () => {
+          setLive(false);
+          setDone(true);
+        },
+      });
+      setLive(true);
+    } catch {
+      setMicNote("노래를 켜지 못했습니다. 다시 시작해 주세요.");
+    } finally {
+      setArming(false);
+    }
   }
 
   function stop() {

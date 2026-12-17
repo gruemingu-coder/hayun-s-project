@@ -45,7 +45,7 @@ export function Library({ builtin, mine, onOpen, onDelete, onImage, onMidi }: Pr
 
       <div className="add-row">
         <label className="file-btn">
-          악보 사진
+          AI 악보
           <input
             type="file"
             accept="image/*"

@@ -64,23 +64,19 @@ export async function startSession(opts: StartOpts): Promise<Session> {
   const countBeats = opts.song.beatsPerBar;
   const endBeat = songEnd(opts.song.notes);
   const sung = renderSinging(opts.song.notes, opts.song.bpm * opts.tempo, ctx.sampleRate);
-  const startAt = ctx.currentTime + countBeats / bps + 0.08;
   const songBuffer = ctx.createBuffer(1, sung.length, ctx.sampleRate);
   songBuffer.getChannelData(0).set(sung);
   const player = ctx.createBufferSource();
   player.buffer = songBuffer;
   player.connect(speaker);
 
-  for (let i = 0; i < countBeats; i++) {
-    click(ctx, speaker, startAt - (countBeats - i) / bps, i === 0);
-  }
-
+  const origin = { at: ctx.currentTime };
   let detach = () => {};
   const smoother = new Smoother();
   if (stream) {
     try {
       detach = await listen(ctx, stream, speaker, (hz, time) => {
-        const beat = (time - startAt) * bps;
+        const beat = (time - origin.at) * bps;
         if (beat < 0) return;
         const midi = smoother.push(hz);
         if (midi != null) pushVoice(opts.voice, beat, midi);
@@ -90,7 +86,14 @@ export async function startSession(opts: StartOpts): Promise<Session> {
     }
   }
 
-  player.start(startAt);
+  origin.at = ctx.currentTime + countBeats / bps + 0.08;
+  for (let i = 0; i < countBeats; i++) {
+    const clickAt = origin.at - (countBeats - i) / bps;
+    if (clickAt > ctx.currentTime) click(ctx, speaker, clickAt, i === 0);
+  }
+  const songAt = Math.max(origin.at, ctx.currentTime + 0.02);
+  origin.at = songAt;
+  player.start(songAt);
 
   let raf = 0;
   let stopped = false;
@@ -105,7 +108,7 @@ export async function startSession(opts: StartOpts): Promise<Session> {
 
   const frame = () => {
     if (stopped) return;
-    const beat = (ctx.currentTime - startAt) * bps;
+    const beat = (ctx.currentTime - origin.at) * bps;
     opts.clock.beat = beat;
     opts.clock.phase = beat < 0 ? "count" : "play";
     if (opts.sim && beat >= 0) {
@@ -205,6 +208,7 @@ class PitchProcessor extends AudioWorkletProcessor {
     this.searches = 0;
   }
   process(inputs) {
+    try {
     const micIn = inputs[0] && inputs[0][0];
     const refIn = inputs[1] && inputs[1][0];
     const n = micIn ? micIn.length : 0;
@@ -238,6 +242,9 @@ class PitchProcessor extends AudioWorkletProcessor {
       let hz = ${detect.name}(cleaned, sampleRate);
       if (this.coherence > 0.62 && leftEnergy < micEnergy * 0.22) hz = 0;
       this.port.postMessage({ hz: hz, time: currentTime - this.size / sampleRate });
+    }
+    } catch (err) {
+      this.port.postMessage({ hz: 0, time: currentTime });
     }
     return true;
   }

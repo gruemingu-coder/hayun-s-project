@@ -17,7 +17,8 @@
     "@fontsource/gowun-batang": "^5.2.5",
     "@fontsource/ibm-plex-sans-kr": "^5.2.5",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "scoredit": "github:hikashop-nicolas/scoredit"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.1",

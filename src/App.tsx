@@ -4,6 +4,7 @@ import { Practice } from "./practice";
 import { BUILTIN_SONGS } from "./songs";
 import { deleteUserSong, listUserSongs, saveUserSong, type StoredSong } from "./db";
 import { detectImage } from "./omr";
+import { readSheetWithAi } from "./sheet-ai";
 import { parseMidi } from "./midi";
 import { guessKey, type Song } from "./melody";
 
@@ -38,24 +39,39 @@ export function App() {
   async function openImage(file: File) {
     if (busy) return;
     setBusy(true);
-    setBanner("이 기기에서 악보를 분석하고 있습니다…");
+    setBanner("AI가 악보를 읽고 있습니다…");
     try {
-      const found = await detectImage(file);
-      URL.revokeObjectURL(found.previewUrl);
-      if (!found.notes.length) {
-        setBanner("악보에서 음표를 찾지 못했습니다. 높은음자리 한 줄이 잘 보이게 다시 올려 주세요.");
-        return;
-      }
-      const key = guessKey(found.notes);
       const title = file.name.replace(/\.[^.]+$/, "").trim() || "올린 악보";
+      let read: Awaited<ReturnType<typeof readSheetWithAi>> = null;
+      try {
+        read = await readSheetWithAi(file, setBanner);
+      } catch {
+        read = null;
+      }
+      if (!read?.notes.length) {
+        const found = await detectImage(file);
+        URL.revokeObjectURL(found.previewUrl);
+        if (!found.notes.length) {
+          setBanner("악보에서 음표를 찾지 못했습니다. 높은음자리 한 줄이 잘 보이게 다시 올려 주세요.");
+          return;
+        }
+        const key = guessKey(found.notes);
+        read = {
+          notes: found.notes,
+          bpm: 96,
+          beatsPerBar: 4,
+          tonic: key.tonic,
+          mode: key.mode,
+        };
+      }
       await keep({
         id: crypto.randomUUID(),
         title,
-        bpm: 96,
-        beatsPerBar: 4,
-        tonic: key.tonic,
-        mode: key.mode,
-        notes: found.notes,
+        bpm: read.bpm,
+        beatsPerBar: read.beatsPerBar,
+        tonic: read.tonic,
+        mode: read.mode,
+        notes: read.notes,
         createdAt: Date.now(),
       });
     } catch {

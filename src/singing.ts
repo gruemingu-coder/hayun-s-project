@@ -53,7 +53,7 @@ export function renderSinging(notes: Note[], bpm: number, sampleRate: number): F
     writeNote(out, start, length, previous, note.midi, sampleRate, vowelOf(note.lyric), onsetOf(note.lyric));
     previous = note.midi;
   }
-  normalize(out, 0.38);
+  normalize(out, 0.8);
   return out;
 }
 
@@ -104,8 +104,11 @@ function writeNote(
       filter.y1 = y;
       mixed += y * filter.amp;
     }
+    const angle = (2 * Math.PI * cycle) / period;
+    const hummed =
+      Math.sin(angle) * 0.62 + Math.sin(angle * 2) * 0.28 + Math.sin(angle * 3) * 0.12;
     const env = envelope(i, length, sampleRate);
-    out[at] += mixed * env;
+    out[at] += (mixed * 0.45 + hummed) * env;
   }
 }
 
